@@ -1,24 +1,54 @@
 
+import base64
+import hmac
 import logging
+import os
+import time
 
 from pathlib import Path
+from threading import Thread
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel, Field
 
 from service import process_transcript
-from automation import run_extraction
-from progress import get_progress
-from errors import ExtractionError
+from automation import (
+    run_extraction,
+    validate_url,
+    browser_lock
+)
+from progress import (
+    get_progress,
+    reset_progress,
+    update_progress
+)
+from errors import (
+    ExtractionError,
+    ExtractionBusyError,
+    InternalExtractionError
+)
 
 
 # Configurações.
 
 BASE_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = BASE_DIR / "transcricoes"
+
+# Site estático do frontend (gerado com
+# "npm run build" na pasta frontend).
+FRONTEND_DIR = BASE_DIR / "frontend" / "out"
+
+# Senha de acesso. Sem ela definida (ambiente
+# de desenvolvimento), o acesso fica livre.
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+
+# Bloqueio contra tentativas de senha em massa.
+MAX_FAILED_LOGINS = 10
+FAILED_LOGIN_WINDOW = 15 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +81,87 @@ app.add_middleware(
 )
 
 
+# Proteção por senha (HTTP Basic).
+#
+# O navegador mostra a janela de login nativa
+# e reenvia a senha em todas as requisições,
+# inclusive as do frontend. Qualquer usuário
+# serve; só a senha é verificada.
+
+failed_logins = {}
+
+
+def unauthorized():
+    return Response(
+        "Acesso restrito.",
+        status_code=401,
+        headers={
+            "WWW-Authenticate": (
+                'Basic realm="Extrator de transcricoes", '
+                'charset="UTF-8"'
+            )
+        }
+    )
+
+
+def password_matches(header):
+    if not header.startswith("Basic "):
+        return False
+
+    try:
+        decoded = base64.b64decode(header[6:]).decode("utf-8")
+
+    except ValueError:
+        return False
+
+    _, _, password = decoded.partition(":")
+
+    return hmac.compare_digest(
+        password.encode("utf-8"),
+        APP_PASSWORD.encode("utf-8")
+    )
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+
+    if not APP_PASSWORD or request.url.path == "/health":
+        return await call_next(request)
+
+    # Pela Cloudflare, o IP real vem neste cabeçalho.
+    ip = (
+        request.headers.get("cf-connecting-ip")
+        or (request.client.host if request.client else "?")
+    )
+
+    now = time.time()
+
+    attempts = [
+        moment
+        for moment in failed_logins.get(ip, [])
+        if now - moment < FAILED_LOGIN_WINDOW
+    ]
+
+    failed_logins[ip] = attempts
+
+    if len(attempts) >= MAX_FAILED_LOGINS:
+        return Response(
+            "Muitas tentativas. Aguarde alguns minutos.",
+            status_code=429
+        )
+
+    header = request.headers.get("authorization", "")
+
+    if password_matches(header):
+        failed_logins.pop(ip, None)
+        return await call_next(request)
+
+    if header:
+        attempts.append(now)
+
+    return unauthorized()
+
+
 # Modelos.
 
 class TranscriptRequest(BaseModel):
@@ -68,7 +179,7 @@ class MeetingRequest(BaseModel):
 
 # Página inicial da API.
 
-@app.get("/")
+@app.get("/api/info")
 def root():
     return {
         "name": "Transcript Extractor",
@@ -131,8 +242,38 @@ def extract_html(request: TranscriptRequest):
 
 
 # Extração automática de reuniões.
+#
+# A extração roda em segundo plano: a requisição
+# responde na hora e o frontend acompanha o
+# andamento e o resultado por /api/progress.
+# Assim nenhuma requisição fica aberta por
+# minutos (a Cloudflare corta após 100 s).
 
-@app.post("/api/meeting/extract")
+def run_extraction_job(url, title):
+    try:
+        run_extraction(url=url, title=title)
+
+    except ExtractionError as error:
+        # Garantir que o frontend veja a falha,
+        # inclusive erros anteriores ao início.
+        update_progress(
+            status="error",
+            message=str(error)
+        )
+
+    except Exception:
+        logger.exception(
+            "Falha inesperada na extração "
+            "em segundo plano."
+        )
+
+        update_progress(
+            status="error",
+            message=str(InternalExtractionError())
+        )
+
+
+@app.post("/api/meeting/extract", status_code=202)
 def extract_meeting(request: MeetingRequest):
 
     title = request.title.strip()
@@ -144,33 +285,35 @@ def extract_meeting(request: MeetingRequest):
         )
 
     try:
-        return run_extraction(
-            url=request.url.strip(),
-            title=title
-        )
+        url = validate_url(request.url)
 
     except ExtractionError as error:
-
         raise HTTPException(
             status_code=error.status_code,
             detail=str(error)
         ) from error
 
-    except Exception as error:
-
-        logger.exception(
-            "Falha inesperada no endpoint "
-            "de extração."
-        )
+    if browser_lock.locked():
+        error = ExtractionBusyError()
 
         raise HTTPException(
-            status_code=500,
-            detail=(
-                "Ocorreu um erro interno durante "
-                "a extração. Solicite suporte "
-                "ao responsável pela ferramenta."
-            )
-        ) from error
+            status_code=error.status_code,
+            detail=str(error)
+        )
+
+    # Zerar o progresso antes de responder, para
+    # o frontend não ler o estado da extração
+    # anterior.
+
+    reset_progress()
+
+    Thread(
+        target=run_extraction_job,
+        args=(url, title),
+        daemon=True
+    ).start()
+
+    return {"status": "started"}
 
 
 # Download dos arquivos gerados.
@@ -223,4 +366,15 @@ def download_file(filename: str):
         path=str(file_path),
         filename=file_path.name,
         media_type="text/plain"
+    )
+
+
+# Frontend (registrado por último para não
+# encobrir as rotas da API).
+
+if FRONTEND_DIR.is_dir():
+    app.mount(
+        "/",
+        StaticFiles(directory=FRONTEND_DIR, html=True),
+        name="frontend"
     )
