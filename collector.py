@@ -43,6 +43,64 @@ def scroll_to_bottom(container):
     )
 
 
+def wheel_scroll(page, container, amount):
+    # Rolagem real do mouse: alguns carregamentos
+    # sob demanda só reagem a eventos de roda.
+    try:
+        box = container.bounding_box()
+
+        if box:
+            page.mouse.move(
+                box["x"] + box["width"] / 2,
+                box["y"] + box["height"] / 2
+            )
+            page.mouse.wheel(0, amount)
+
+    except Exception:
+        pass
+
+
+def wait_for_more(
+    page,
+    container,
+    collected,
+    timeout_seconds
+):
+    """No fim da lista, provoca e aguarda o
+    carregamento de mais falas. Retorna True
+    se algo novo apareceu."""
+
+    start_height = get_scroll_metrics(container)["scrollHeight"]
+    start_count = len(collected)
+
+    # "Sacudir" a rolagem para disparar o
+    # carregamento do próximo trecho.
+    metrics = get_scroll_metrics(container)
+    scroll_container(container, -metrics["clientHeight"])
+    time.sleep(0.5)
+    scroll_to_bottom(container)
+    wheel_scroll(page, container, 800)
+
+    deadline = time.time() + timeout_seconds
+
+    while time.time() < deadline:
+        time.sleep(1.0)
+
+        collect_current_blocks(container, collected)
+
+        if (
+            len(collected) > start_count
+            or get_scroll_metrics(container)["scrollHeight"]
+            > start_height
+        ):
+            return True
+
+        scroll_to_bottom(container)
+        wheel_scroll(page, container, 800)
+
+    return False
+
+
 def collect_current_blocks(container, collected):
     html = get_container_html(container)
     blocks = extract_transcript(html)
@@ -71,7 +129,8 @@ def collect_transcript(
     page,
     max_rounds=10000,
     idle_limit=30,
-    wait_seconds=0.8
+    wait_seconds=0.8,
+    end_wait_seconds=15
 ):
     container = get_container(page)
 
@@ -129,6 +188,28 @@ def collect_transcript(
         )
 
         if at_bottom and idle_rounds >= 3:
+            print(
+                "\nFim aparente da lista. Aguardando "
+                f"mais falas (até {end_wait_seconds}s)..."
+            )
+
+            update_progress(
+                status="running",
+                message="Aguardando carregamento de mais falas...",
+                collected_blocks=len(collected)
+            )
+
+            if wait_for_more(
+                page,
+                container,
+                collected,
+                end_wait_seconds
+            ):
+                print("Novas falas carregadas. Continuando.")
+                idle_rounds = 0
+                last_scroll_top = -1
+                continue
+
             print("\nFim do container detectado.")
             break
 

@@ -20,9 +20,15 @@ import {
   RefreshCw,
 } from "lucide-react";
 
+// Em produção, frontend e API ficam no mesmo
+// endereço (o Cloudflare Tunnel envia /api e
+// /health para o backend), então o padrão é "".
+// Em desenvolvimento, o backend roda na porta 8000.
 const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ||
-  "http://127.0.0.1:8000";
+  process.env.NEXT_PUBLIC_API_URL ??
+  (process.env.NODE_ENV === "production"
+    ? ""
+    : "http://127.0.0.1:8000");
 
 type ExtractionStage =
   | "idle"
@@ -49,6 +55,7 @@ interface ExtractionProgress {
   total_blocks: number;
   collected_blocks: number;
   percentage: number | null;
+  result?: ExtractionResult | null;
 }
 
 function formatTime(seconds: number) {
@@ -86,6 +93,10 @@ export default function Home() {
 
   const [progress, setProgress] =
     useState<ExtractionProgress | null>(null);
+
+  // Indica que o backend aceitou a extração
+  // e o progresso já foi zerado.
+  const [accepted, setAccepted] = useState(false);
 
   const loading = stage === "running";
 
@@ -147,12 +158,27 @@ export default function Home() {
   // Progresso em tempo real.
 
   useEffect(() => {
-    if (!loading) return;
+    if (!loading || !accepted) return;
 
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
 
     const controller = new AbortController();
+
+    // Encerrar o acompanhamento com o resultado
+    // final informado pelo backend.
+    function finish(nextStage: ExtractionStage) {
+      active = false;
+
+      if (startedAt !== null) {
+        setElapsed(
+          Math.floor((Date.now() - startedAt) / 1000)
+        );
+      }
+
+      setStartedAt(null);
+      setStage(nextStage);
+    }
 
     async function fetchProgress() {
       try {
@@ -164,12 +190,34 @@ export default function Home() {
           }
         );
 
-        if (response.ok) {
+        if (response.ok && active) {
           const data: ExtractionProgress =
             await response.json();
 
-          if (active && data.status === "running") {
+          if (!active) return;
+
+          if (data.status === "running") {
             setProgress(data);
+          } else if (
+            (data.status === "completed" ||
+              data.status === "partial") &&
+            data.result
+          ) {
+            setProgress(data);
+            setResult(data.result);
+            finish("completed");
+          } else if (data.status === "error") {
+            setError(
+              data.message ||
+                "Não foi possível realizar a extração."
+            );
+            finish("error");
+          } else if (data.status === "idle") {
+            // Backend reiniciado durante a extração.
+            setError(
+              "A extração foi interrompida. Tente novamente."
+            );
+            finish("error");
           }
         }
       } catch {
@@ -188,7 +236,7 @@ export default function Home() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [loading]);
+  }, [loading, accepted, startedAt]);
 
   // Solicitar extração.
 
@@ -203,6 +251,7 @@ export default function Home() {
 
     setError("");
     setResult(null);
+    setAccepted(false);
     setElapsed(0);
     setStartedAt(start);
 
@@ -231,18 +280,23 @@ export default function Home() {
         }
       );
 
-      const data = await response.json();
-
       if (!response.ok) {
+        const data = await response
+          .json()
+          .catch(() => null);
+
         throw new Error(
-          typeof data.detail === "string"
+          typeof data?.detail === "string"
             ? data.detail
             : "Não foi possível realizar a extração."
         );
       }
 
-      setResult(data);
-      setStage("completed");
+      setAccepted(true);
+
+      // A extração segue em segundo plano; o
+      // acompanhamento de progresso recebe o
+      // resultado e finaliza a tela.
     } catch (err) {
       setError(
         err instanceof Error
@@ -250,22 +304,26 @@ export default function Home() {
           : "Erro inesperado durante a extração."
       );
 
-      setStage("error");
-    } finally {
       setElapsed(
         Math.floor((Date.now() - start) / 1000)
       );
 
       setStartedAt(null);
+      setStage("error");
     }
   }
 
   // Download dos arquivos.
 
   function download(filename: string) {
-    window.location.href =
+    const link = document.createElement("a");
+
+    link.href =
       `${API_URL}/api/download/` +
       encodeURIComponent(filename);
+
+    link.download = filename;
+    link.click();
   }
 
   // Restaurar formulário.
