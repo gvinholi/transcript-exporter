@@ -90,3 +90,20 @@ class ExtractionTimeoutError(ExtractionError):
         "O tempo limite de carregamento "
         "foi atingido. Tente novamente."
     )
+
+
+class LoginTimeoutError(ExtractionError):
+    status_code = 401
+    message = (
+        "O tempo para realizar o login no "
+        "tl;dv esgotou. Tente novamente."
+    )
+
+
+class LoginCancelledError(ExtractionError):
+    status_code = 401
+    message = (
+        "A janela de login foi fechada antes "
+        "da conclusão. Tente novamente e "
+        "finalize o login no tl;dv."
+    )

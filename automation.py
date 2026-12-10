@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from pathlib import Path
 from threading import Lock
@@ -26,7 +27,9 @@ from errors import (
     EmptyTranscriptError,
     InternalExtractionError,
     ConnectionFailedError,
-    ExtractionTimeoutError
+    ExtractionTimeoutError,
+    LoginTimeoutError,
+    LoginCancelledError
 )
 
 
@@ -34,6 +37,14 @@ from errors import (
 
 BASE_DIR = Path(__file__).resolve().parent
 PROFILE_DIR = BASE_DIR / "browser_profile"
+
+# Tempo máximo (segundos) para o usuário
+# concluir o login na janela aberta.
+LOGIN_TIMEOUT = 300
+
+# Segundos seguidos fora da tela de login
+# para considerar o login concluído.
+LOGIN_STABLE_CHECKS = 5
 
 browser_lock = Lock()
 
@@ -167,6 +178,194 @@ def locate_transcript(page):
     return container
 
 
+# Abrir o navegador com o perfil corporativo.
+
+def launch_browser(playwright, headless):
+    options = {
+        "user_data_dir": str(PROFILE_DIR),
+        "headless": headless,
+        "channel": "chrome"
+    }
+
+    if headless:
+        options["viewport"] = {
+            "width": 1920,
+            "height": 1080
+        }
+
+    else:
+        options["viewport"] = None
+        options["args"] = ["--start-maximized"]
+
+    return playwright.chromium.launch_persistent_context(
+        **options
+    )
+
+
+def close_browser(context):
+    try:
+        context.close()
+
+    except PlaywrightError:
+        logger.warning(
+            "Não foi possível fechar "
+            "o navegador corretamente."
+        )
+
+
+# Carregar a reunião em segundo plano e
+# localizar a transcrição. Em caso de erro,
+# o navegador é fechado antes de propagar.
+
+def load_meeting(playwright, url):
+    update_progress(
+        message="Iniciando navegador..."
+    )
+
+    context = launch_browser(playwright, headless=True)
+
+    try:
+        page = (
+            context.pages[0]
+            if context.pages
+            else context.new_page()
+        )
+
+        update_progress(
+            message="Carregando reunião..."
+        )
+
+        try:
+            response = page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+
+        except PlaywrightTimeoutError:
+            raise ExtractionTimeoutError() from None
+
+        except PlaywrightError:
+            raise ConnectionFailedError() from None
+
+        # Verificar autenticação e resposta.
+
+        check_session(page)
+        check_response(response)
+
+        # Localizar transcrição.
+
+        update_progress(
+            message="Localizando transcrição..."
+        )
+
+        container = locate_transcript(page)
+
+    except BaseException:
+        close_browser(context)
+        raise
+
+    return context, page, container
+
+
+# Verificar se uma página já está logada
+# no tl;dv (fora das telas de autenticação).
+
+def is_logged_in(page):
+    try:
+        parsed = urlparse(page.url)
+
+        if parsed.hostname != "tldv.io":
+            return False
+
+        if not parsed.path.startswith("/app"):
+            return False
+
+        if page.locator(
+            "#transcript-container"
+        ).first.is_visible():
+            return True
+
+        check_session(page)
+
+    except (SessionExpiredError, PlaywrightError):
+        return False
+
+    return True
+
+
+# Abrir uma janela visível para o login e
+# aguardar até que ele seja concluído.
+
+def wait_for_login(playwright, url):
+    update_progress(
+        message=(
+            "Login necessário: entre na sua conta "
+            "do tl;dv na janela do Chrome que foi "
+            "aberta. A extração continua sozinha "
+            "após o login."
+        )
+    )
+
+    context = launch_browser(playwright, headless=False)
+
+    closed = []
+    context.on("close", lambda _: closed.append(True))
+
+    try:
+        page = (
+            context.pages[0]
+            if context.pages
+            else context.new_page()
+        )
+
+        try:
+            page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=60000
+            )
+
+        except PlaywrightError:
+            # O usuário ainda pode navegar
+            # manualmente na janela aberta.
+            pass
+
+        deadline = time.monotonic() + LOGIN_TIMEOUT
+        stable_checks = 0
+
+        while time.monotonic() < deadline:
+            pages = [] if closed else context.pages
+
+            if not pages:
+                raise LoginCancelledError()
+
+            # Exigir alguns segundos seguidos fora
+            # da tela de login, pois o site pode
+            # redirecionar após carregar.
+
+            if any(is_logged_in(p) for p in pages):
+                stable_checks += 1
+
+                if stable_checks >= LOGIN_STABLE_CHECKS:
+                    return
+
+            else:
+                stable_checks = 0
+
+            try:
+                pages[0].wait_for_timeout(1000)
+
+            except PlaywrightError:
+                time.sleep(1)
+
+        raise LoginTimeoutError()
+
+    finally:
+        if not closed:
+            close_browser(context)
+
+
 # Executar extração.
 
 def run_extraction(url, title):
@@ -187,54 +386,29 @@ def run_extraction(url, title):
 
         with sync_playwright() as playwright:
 
-            context = playwright.chromium.launch_persistent_context(
-                user_data_dir=str(PROFILE_DIR),
-                headless=False,
-                channel="chrome",
-                viewport={
-                    "width": 1920,
-                    "height": 1080
-                }
-            )
+            # Tentar em segundo plano. Se a sessão
+            # não for válida, abrir uma janela para
+            # o login e tentar novamente.
 
             try:
-                page = (
-                    context.pages[0]
-                    if context.pages
-                    else context.new_page()
+                context, page, container = load_meeting(
+                    playwright,
+                    url
                 )
 
-                # Carregar reunião.
+            except SessionExpiredError:
+                wait_for_login(playwright, url)
 
                 update_progress(
-                    message="Carregando reunião..."
+                    message="Login concluído. Retomando extração..."
                 )
 
-                try:
-                    response = page.goto(
-                        url,
-                        wait_until="domcontentloaded",
-                        timeout=60000
-                    )
-
-                except PlaywrightTimeoutError:
-                    raise ExtractionTimeoutError() from None
-
-                except PlaywrightError:
-                    raise ConnectionFailedError() from None
-
-                # Verificar autenticação e resposta.
-
-                check_session(page)
-                check_response(response)
-
-                # Localizar transcrição.
-
-                update_progress(
-                    message="Localizando transcrição..."
+                context, page, container = load_meeting(
+                    playwright,
+                    url
                 )
 
-                container = locate_transcript(page)
+            try:
 
                 # Identificar os índices inicialmente
                 # disponíveis no container.
@@ -326,26 +500,9 @@ def run_extraction(url, title):
                     title=export_title
                 )
 
-                # Finalizar progresso.
+                # Resultado para o frontend.
 
-                update_progress(
-                    status=(
-                        "completed"
-                        if complete
-                        else "partial"
-                    ),
-                    message=(
-                        "Extração concluída!"
-                        if complete
-                        else "Extração parcial"
-                    ),
-                    total_blocks=total,
-                    collected_blocks=collected
-                )
-
-                # Retorno para o frontend.
-
-                return {
+                result = {
                     "success": complete,
                     "title": title,
                     "total_blocks": total,
@@ -360,6 +517,27 @@ def run_extraction(url, title):
                         "md": md_path.name
                     }
                 }
+
+                # Finalizar progresso (o resultado vai
+                # junto, pois o frontend o lê daqui).
+
+                update_progress(
+                    status=(
+                        "completed"
+                        if complete
+                        else "partial"
+                    ),
+                    message=(
+                        "Extração concluída!"
+                        if complete
+                        else "Extração parcial"
+                    ),
+                    total_blocks=total,
+                    collected_blocks=collected,
+                    result=result
+                )
+
+                return result
 
             finally:
                 # Fechar navegador sem mascarar

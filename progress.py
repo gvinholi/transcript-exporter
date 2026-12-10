@@ -9,7 +9,8 @@ progress = {
     "message": "Aguardando extração",
     "total_blocks": 0,
     "collected_blocks": 0,
-    "percentage": None
+    "percentage": None,
+    "result": None
 }
 
 
@@ -20,7 +21,8 @@ def reset_progress():
             "message": "Iniciando navegador...",
             "total_blocks": 0,
             "collected_blocks": 0,
-            "percentage": None
+            "percentage": None,
+            "result": None
         })
 
 
