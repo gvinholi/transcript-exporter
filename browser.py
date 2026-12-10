@@ -25,17 +25,27 @@ def open_browser():
                 else context.new_page()
             )
 
-            page.goto(
-                "https://tldv.io/app",
-                wait_until="domcontentloaded",
-                timeout=60000
-            )
+            try:
+                page.goto(
+                    "https://tldv.io/app",
+                    wait_until="domcontentloaded",
+                    timeout=60000
+                )
+            except Exception as error:
+                print(f"\nFalha ao carregar o tl;dv: {error}")
+                print("Acesse https://tldv.io/app manualmente.")
 
             print("\nNavegador iniciado com sucesso!")
             print("Realize o login na plataforma.")
             print("Abra uma reunião no tl;dv.")
+            print(
+                "\nQuando terminar, FECHE a janela do "
+                "Chrome para salvar a sessão."
+            )
 
-            input("\nPressione ENTER para finalizar...")
+            # Aguarda sem limite de tempo até o
+            # usuário fechar o navegador.
+            context.wait_for_event("close", timeout=0)
 
         finally:
             context.close()

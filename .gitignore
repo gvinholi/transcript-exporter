@@ -8,3 +8,5 @@ transcricao.html
 .env.*
 node_modules/
 .next/
+logs/
+senha-acesso.txt
