@@ -42,9 +42,15 @@ OUTPUT_DIR = BASE_DIR / "transcricoes"
 # "npm run build" na pasta frontend).
 FRONTEND_DIR = BASE_DIR / "frontend" / "out"
 
-# Senha de acesso. Sem ela definida (ambiente
-# de desenvolvimento), o acesso fica livre.
-APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+# Usuários autorizados: um "usuario:senha" por
+# linha. Sem o arquivo (ambiente de
+# desenvolvimento), o acesso fica livre.
+USERS_FILE = BASE_DIR / "usuarios.txt"
+MIN_PASSWORD_LENGTH = 12
+
+# Em produção (start-server.ps1 define REQUIRE_AUTH=1),
+# a falta do arquivo bloqueia tudo em vez de liberar.
+REQUIRE_AUTH = os.environ.get("REQUIRE_AUTH") == "1"
 
 # Bloqueio contra tentativas de senha em massa.
 MAX_FAILED_LOGINS = 10
@@ -81,14 +87,63 @@ app.add_middleware(
 )
 
 
-# Proteção por senha (HTTP Basic).
+# Proteção por usuário e senha (HTTP Basic).
 #
 # O navegador mostra a janela de login nativa
-# e reenvia a senha em todas as requisições,
-# inclusive as do frontend. Qualquer usuário
-# serve; só a senha é verificada.
+# e reenvia as credenciais em todas as
+# requisições, inclusive as do frontend.
+# O arquivo de usuários é relido quando muda,
+# sem precisar reiniciar o servidor.
 
 failed_logins = {}
+
+users_cache = {"mtime": None, "users": {}}
+
+
+def load_users():
+    try:
+        mtime = USERS_FILE.stat().st_mtime
+
+    except FileNotFoundError:
+        users_cache.update(mtime=None, users={})
+        return {} if REQUIRE_AUTH else None
+
+    if users_cache["mtime"] == mtime:
+        return users_cache["users"]
+
+    users = {}
+
+    for number, line in enumerate(
+        USERS_FILE.read_text(encoding="utf-8-sig").splitlines(),
+        start=1
+    ):
+        line = line.strip()
+
+        if not line or line.startswith("#"):
+            continue
+
+        user, separator, password = line.partition(":")
+        user = user.strip().lower()
+
+        if (
+            not separator
+            or not user
+            or len(password) < MIN_PASSWORD_LENGTH
+        ):
+            logger.warning(
+                "usuarios.txt linha %s ignorada: use "
+                "usuario:senha com senha de pelo menos "
+                "%s caracteres.",
+                number,
+                MIN_PASSWORD_LENGTH
+            )
+            continue
+
+        users[user] = password
+
+    users_cache.update(mtime=mtime, users=users)
+
+    return users
 
 
 def unauthorized():
@@ -104,7 +159,7 @@ def unauthorized():
     )
 
 
-def password_matches(header):
+def credentials_match(header, users):
     if not header.startswith("Basic "):
         return False
 
@@ -114,18 +169,27 @@ def password_matches(header):
     except ValueError:
         return False
 
-    _, _, password = decoded.partition(":")
+    user, _, password = decoded.partition(":")
 
-    return hmac.compare_digest(
+    expected = users.get(user.strip().lower())
+
+    # Comparar mesmo com usuário inexistente,
+    # para não revelar quais usuários existem
+    # pelo tempo de resposta.
+    matches = hmac.compare_digest(
         password.encode("utf-8"),
-        APP_PASSWORD.encode("utf-8")
+        (expected or "\0" * MIN_PASSWORD_LENGTH).encode("utf-8")
     )
+
+    return expected is not None and matches
 
 
 @app.middleware("http")
 async def require_password(request: Request, call_next):
 
-    if not APP_PASSWORD or request.url.path == "/health":
+    users = load_users()
+
+    if users is None or request.url.path == "/health":
         return await call_next(request)
 
     # Pela Cloudflare, o IP real vem neste cabeçalho.
@@ -152,7 +216,7 @@ async def require_password(request: Request, call_next):
 
     header = request.headers.get("authorization", "")
 
-    if password_matches(header):
+    if credentials_match(header, users):
         failed_logins.pop(ip, None)
         return await call_next(request)
 

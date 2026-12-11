@@ -39,16 +39,25 @@ npm run build      # gera o site em frontend\out
 cd ..
 ```
 
-## 2. Definir a senha da equipe
+## 2. Cadastrar os usuários
 
-Crie `C:\transcript\senha-acesso.txt` contendo **só a senha** (mínimo de 12
-caracteres). O arquivo não vai para o Git.
+Crie `C:\transcript\usuarios.txt` com **uma linha por pessoa**, no formato
+`usuario:senha` (senha com no mínimo 12 caracteres). Linhas começando com `#`
+são comentários. O arquivo não vai para o Git.
 
-Ao abrir o site, o navegador pede usuário e senha: **o usuário pode ser
-qualquer um**, só a senha é conferida. Após 10 senhas erradas, o IP fica
+```
+# usuario:senha
+pedro:UmaSenhaBemLonga123
+maria:OutraSenhaForte456
+```
+
+Ao abrir o site, o navegador pede usuário e senha. O usuário não diferencia
+maiúsculas de minúsculas; a senha, sim. Após 10 tentativas erradas, o IP fica
 bloqueado por 15 minutos.
 
-Para trocar a senha: edite o arquivo e reinicie o extrator (passo 4).
+**Adicionar, remover ou trocar senha:** basta editar e salvar o arquivo. O
+extrator percebe a mudança sozinho, **sem reiniciar** (o endereço não muda).
+Se alguém sair da empresa, apague a linha dessa pessoa.
 
 ## 3. Login no tl;dv (primeira vez)
 
