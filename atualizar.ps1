@@ -3,6 +3,7 @@
 #
 # - Nunca reinicia no meio de uma extração: espera ela terminar.
 # - Se o backend tiver caído, liga de novo mesmo sem novidades.
+# - Se o Quick Tunnel tiver caído, liga outro e avisa o porteiro.
 # - -Automatico: modo da tarefa agendada (sem mensagens na tela).
 #
 # Uso: powershell -ExecutionPolicy Bypass -File atualizar.ps1 [-Automatico]
@@ -46,6 +47,7 @@ try {
 
     if ($local -eq $remoto) {
         if ($rodando) {
+            Repair-Acesso -Silencioso
             if (-not $Automatico) { Write-Host "O extrator já está na versão mais recente." }
             Exit-Atualizacao
         }
@@ -108,6 +110,7 @@ try {
 
     if (Start-Backend) {
         Write-Log ("Backend no ar (versão {0})." -f (git rev-parse --short HEAD)) $log
+        Repair-Acesso -Silencioso
     }
     else {
         Write-Log "ERRO: o backend não voltou. Veja logs\backend-erros.log" $log

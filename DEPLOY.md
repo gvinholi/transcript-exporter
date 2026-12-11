@@ -17,7 +17,7 @@ Limitações do Quick Tunnel:
   repasse-o à equipe quando mudar.
 - A Cloudflare não oferece garantia de disponibilidade para ele.
 
-Para endereço fixo, veja "Endereço fixo com domínio eu.org" mais abaixo.
+Para um **link que nunca muda**, veja "Link fixo com porteiro" mais abaixo.
 
 ## Pré-requisitos no servidor
 
@@ -84,7 +84,7 @@ O primeiro liga o extrator e mostra o endereço público. O segundo, rodado
 | Na área de trabalho | O que faz |
 |---|---|
 | **Atualizar extrator** | Baixa a versão nova do GitHub e reinicia só o backend (o endereço **não** muda). Espera terminar uma extração em andamento. |
-| **Reiniciar extrator** | Desliga e liga tudo (backend e túnel). Com Quick Tunnel, o endereço muda. |
+| **Reiniciar extrator** | Desliga e liga tudo (backend e túnel). Sem o porteiro, o endereço do Quick Tunnel muda. |
 | **Ver endereço do extrator** | Mostra o endereço atual, copia para a área de transferência e diz se está no ar. |
 
 Além disso:
@@ -99,6 +99,47 @@ Além disso:
 
 > Atenção: com a atualização automática, tudo que entrar na `main` do GitHub
 > passa a rodar no servidor em até 30 minutos. Só aceite PRs revisados.
+
+## Link fixo com porteiro (Cloudflare Worker, sem domínio) — recomendado
+
+Um Cloudflare Worker gratuito ganha um endereço que **nunca muda**
+(`https://extrator.<conta>.workers.dev`) e repassa cada acesso para o Quick
+Tunnel da vez. Quando o túnel muda, o servidor avisa o Worker sozinho; a cada
+30 minutos a atualização automática também confere se o túnel está no ar e,
+se não estiver, liga outro e avisa o Worker.
+
+**No servidor não fica nenhum login, senha ou chave de API da Cloudflare** —
+só uma *chave de aviso* (`porteiro.txt`), que permite apenas trocar o destino
+do link, e somente para endereços `*.trycloudflare.com`. Se vazar, basta gerar
+outra no painel.
+
+**Na Cloudflare (dono do projeto, ~10 min).** Recomendado: uma conta separada,
+com um e-mail criado só para o extrator.
+1. **Workers & Pages → Create → Worker** ("Hello World"), nome `extrator` →
+   **Deploy**. Na primeira vez a Cloudflare pede para escolher o subdomínio
+   `workers.dev` da conta.
+2. **Edit code**: apagar tudo, colar o conteúdo de `porteiro/worker.js` →
+   **Deploy**.
+3. **Storage & Databases → KV → Create namespace**, nome `extrator-endereco`.
+4. No Worker: **Settings → Bindings → Add → KV namespace**: nome da variável
+   `ENDERECO`, namespace `extrator-endereco` → salvar.
+5. No Worker: **Settings → Variables and Secrets → Add**: tipo **Secret**, nome
+   `CHAVE`, valor = uma chave longa e aleatória. Para gerar uma, no PowerShell:
+   ```powershell
+   $b = New-Object byte[] 30; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b) -replace '[+/=]', ''
+   ```
+   Salvar e **Deploy**.
+6. Passar, por mensagem privada, o endereço do Worker e a chave para quem vai
+   configurar o servidor.
+
+**No servidor (uma vez):** criar `C:\transcript\porteiro.txt` com duas linhas —
+o endereço do Worker e a chave — e usar o atalho **Reiniciar extrator**:
+```
+https://extrator.suaconta.workers.dev
+a-chave-gerada-no-passo-5
+```
+O atalho **Ver endereço do extrator** passa a mostrar o link fixo. Para voltar
+ao endereço que muda, apague o `porteiro.txt` e reinicie.
 
 ## Alternativa: endereço fixo com Tailscale Funnel (gratuito)
 

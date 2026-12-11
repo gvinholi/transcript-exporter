@@ -9,6 +9,8 @@
 . (Join-Path $PSScriptRoot "servidor-comum.ps1")
 
 $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+$wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
+$oculto = Join-Path $root "oculto.vbs"
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath("Desktop")
 
@@ -27,10 +29,16 @@ New-Atalho "Reiniciar extrator" "start-server.ps1" "-Pausar" "Desliga e liga o e
 New-Atalho "Ver endereço do extrator" "ver-endereco.ps1" "" "Mostra e copia o endereço atual" 13
 Write-Host "Atalhos criados na área de trabalho."
 
-# Início automático ao entrar no Windows (substitui o antigo).
+# Início automático ao entrar no Windows, sem abrir janela
+# (substitui o antigo .cmd, que abria uma janela preta).
 $startup = [Environment]::GetFolderPath("Startup")
-$cmd = "@`"$powershell`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $root 'start-server.ps1')`""
-Set-Content -Path (Join-Path $startup "extrator-transcricoes.cmd") -Value $cmd -Encoding ascii
+Remove-Item (Join-Path $startup "extrator-transcricoes.cmd") -ErrorAction SilentlyContinue
+
+$inicio = $shell.CreateShortcut((Join-Path $startup "Extrator de transcricoes.lnk"))
+$inicio.TargetPath = $wscript
+$inicio.Arguments = "`"$oculto`" `"$(Join-Path $root 'start-server.ps1')`""
+$inicio.WorkingDirectory = $root
+$inicio.Save()
 Write-Host "Início automático ao entrar no Windows: configurado."
 
 # Atualização automática a cada 30 minutos, enquanto este usuário
@@ -38,8 +46,8 @@ Write-Host "Início automático ao entrar no Windows: configurado."
 # do tl;dv aparecer quando a sessão expirar).
 $nomeTarefa = "Extrator de transcricoes - atualizacao automatica"
 
-$acao = New-ScheduledTaskAction -Execute $powershell `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $root 'atualizar.ps1')`" -Automatico" `
+$acao = New-ScheduledTaskAction -Execute $wscript `
+    -Argument "`"$oculto`" `"$(Join-Path $root 'atualizar.ps1')`" -Automatico" `
     -WorkingDirectory $root
 
 $gatilho = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) `

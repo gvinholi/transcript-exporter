@@ -4,7 +4,9 @@
 #   1. endereco-fixo.txt  -> túnel fixo (domínio eu.org) já roda
 #                            como serviço do Windows; nada a ligar.
 #   2. Tailscale Funnel   -> se estiver ativo.
-#   3. Quick Tunnel       -> endereço trycloudflare (muda a cada início).
+#   3. Quick Tunnel       -> endereço trycloudflare (muda a cada início);
+#                            com porteiro.txt, o Worker recebe o endereço
+#                            novo e a equipe usa sempre o link fixo dele.
 #
 # Uso: powershell -ExecutionPolicy Bypass -File start-server.ps1 [-Pausar]
 
@@ -34,38 +36,17 @@ if (-not (Start-Backend)) {
 $address = Get-EnderecoFixo
 
 if (-not $address) {
-    $tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
-
-    if ($tailscale) {
-        $funnel = (& tailscale funnel status 2>$null) -join "`n"
-
-        if ($funnel -match "Funnel on" -and $funnel -match "(https://[a-z0-9.-]+\.ts\.net)") {
-            $address = $Matches[1]
-        }
-    }
+    $address = Get-EnderecoFunnel
 }
 
 if (-not $address) {
-    $tunnelLog = Join-Path $logs "tunel.log"
-    Remove-Item $tunnelLog -ErrorAction SilentlyContinue
+    $tunel = Start-QuickTunnel
 
-    Start-Process -FilePath "cloudflared" `
-        -ArgumentList "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$porta" `
-        -RedirectStandardOutput (Join-Path $logs "tunel-saida.log") `
-        -RedirectStandardError $tunnelLog `
-        -WindowStyle Hidden
-
-    for ($i = 0; $i -lt 60 -and -not $address; $i++) {
-        Start-Sleep -Seconds 1
-
-        if (Test-Path $tunnelLog) {
-            $match = Select-String -Path $tunnelLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" |
-                Select-Object -First 1
-
-            if ($match) {
-                $address = $match.Matches[0].Value
-            }
-        }
+    if ($tunel) {
+        # Com porteiro, a equipe usa o endereço fixo dele.
+        Send-EnderecoPorteiro -Tunel $tunel
+        $porteiro = Get-Porteiro
+        $address = if ($porteiro) { $porteiro.Endereco } else { $tunel }
     }
 }
 
@@ -74,7 +55,7 @@ if ($address) {
     Write-Log "Extrator no ar em: $address"
 }
 else {
-    Write-Log "AVISO: o túnel não informou o endereço. Veja logs\tunel.log"
+    Write-Log "AVISO: sem endereço público. Veja logs\tunel.log"
 }
 
 if ($Pausar) { Wait-Tecla }
