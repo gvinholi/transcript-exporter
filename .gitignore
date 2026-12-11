@@ -11,3 +11,5 @@ node_modules/
 logs/
 senha-acesso.txt
 usuarios.txt
+endereco-fixo.txt
+porteiro.txt

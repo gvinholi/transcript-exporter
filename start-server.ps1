@@ -1,101 +1,61 @@
-# Liga o extrator (backend + site) e o acesso externo
-# (Tailscale Funnel, se configurado; senão Cloudflare Quick Tunnel).
+﻿# Liga (ou religa) o extrator: backend + acesso externo.
 #
-# Uso: powershell -ExecutionPolicy Bypass -File start-server.ps1
+# Acesso externo, nesta ordem:
+#   1. endereco-fixo.txt  -> túnel fixo (domínio eu.org) já roda
+#                            como serviço do Windows; nada a ligar.
+#   2. Tailscale Funnel   -> se estiver ativo.
+#   3. Quick Tunnel       -> endereço trycloudflare (muda a cada início);
+#                            com porteiro.txt, o Worker recebe o endereço
+#                            novo e a equipe usa sempre o link fixo dele.
 #
-# Requisitos: frontend gerado (cd frontend; npm run build),
-# arquivo usuarios.txt (um "usuario:senha" por linha) e o
-# cloudflared instalado (winget install --id Cloudflare.cloudflared).
+# Uso: powershell -ExecutionPolicy Bypass -File start-server.ps1 [-Pausar]
 
-$root = $PSScriptRoot
-$logs = Join-Path $root "logs"
-New-Item -ItemType Directory -Force $logs | Out-Null
+param([switch]$Pausar)
 
-# Usuários autorizados (o backend lê o arquivo direto
-# e recarrega sozinho quando ele muda).
-$usersFile = Join-Path $root "usuarios.txt"
+. (Join-Path $PSScriptRoot "servidor-comum.ps1")
 
-$validUsers = @()
-
-if (Test-Path $usersFile) {
-    $validUsers = Get-Content $usersFile -Encoding utf8 | Where-Object {
-        $_ -match "^\s*[^#:\s][^:]*:.{12,}$"
-    }
-}
-
-if ($validUsers.Count -eq 0) {
-    Write-Host "Crie o arquivo usuarios.txt com uma linha usuario:senha por pessoa (senha com 12+ caracteres)." -ForegroundColor Red
-    exit 1
-}
+Set-Location $root
 
 if (-not (Test-Path (Join-Path $root "frontend\out\index.html"))) {
-    Write-Host "Gere o frontend antes: cd frontend; npm run build" -ForegroundColor Red
+    Write-Log "ERRO: gere o frontend antes: cd frontend; npm.cmd ci; npm.cmd run build"
+    if ($Pausar) { Wait-Tecla }
     exit 1
 }
 
-# Backend (somente local: o acesso externo vem pelo túnel).
-# REQUIRE_AUTH: sem usuarios.txt, o backend bloqueia tudo.
-$env:REQUIRE_AUTH = "1"
+# Parar o que estiver rodando, para não duplicar processos.
+Stop-Backend
+Stop-QuickTunnel
 
-Start-Process -FilePath (Join-Path $root ".venv\Scripts\python.exe") `
-    -ArgumentList "-m", "uvicorn", "api:app", "--host", "127.0.0.1", "--port", "8000" `
-    -WorkingDirectory $root `
-    -RedirectStandardOutput (Join-Path $logs "backend.log") `
-    -RedirectStandardError (Join-Path $logs "backend-erros.log") `
-    -WindowStyle Hidden
+Write-Host "Ligando o extrator..."
 
-# Endereço público.
-#
-# Se o Tailscale Funnel estiver ativo (endereço fixo
-# https://<servidor>.<rede>.ts.net), ele já publica a
-# porta 8000 sozinho, como serviço do Windows, e o
-# Quick Tunnel não é usado.
+if (-not (Start-Backend)) {
+    if ($Pausar) { Wait-Tecla }
+    exit 1
+}
 
-$address = $null
+$address = Get-EnderecoFixo
 
-$tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
-
-if ($tailscale) {
-    $funnel = (& tailscale funnel status 2>$null) -join "`n"
-
-    if ($funnel -match "Funnel on" -and $funnel -match "(https://[a-z0-9.-]+\.ts\.net)") {
-        $address = $Matches[1]
-        Write-Host "Tailscale Funnel ativo (endereço fixo)." -ForegroundColor Green
-    }
+if (-not $address) {
+    $address = Get-EnderecoFunnel
 }
 
 if (-not $address) {
-    # Quick Tunnel: gera um endereço https://....trycloudflare.com
-    # novo a cada inicialização.
-    $tunnelLog = Join-Path $logs "tunel.log"
-    Remove-Item $tunnelLog -ErrorAction SilentlyContinue
+    $tunel = Start-QuickTunnel
 
-    Start-Process -FilePath "cloudflared" `
-        -ArgumentList "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8000" `
-        -RedirectStandardOutput (Join-Path $logs "tunel-saida.log") `
-        -RedirectStandardError $tunnelLog `
-        -WindowStyle Hidden
-
-    # Aguardar o endereço público aparecer no log.
-    for ($i = 0; $i -lt 60 -and -not $address; $i++) {
-        Start-Sleep -Seconds 1
-
-        if (Test-Path $tunnelLog) {
-            $match = Select-String -Path $tunnelLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" |
-                Select-Object -First 1
-
-            if ($match) {
-                $address = $match.Matches[0].Value
-            }
-        }
+    if ($tunel) {
+        # Com porteiro, a equipe usa o endereço fixo dele.
+        Send-EnderecoPorteiro -Tunel $tunel
+        $porteiro = Get-Porteiro
+        $address = if ($porteiro) { $porteiro.Endereco } else { $tunel }
     }
 }
 
 if ($address) {
     Set-Content -Path (Join-Path $logs "endereco.txt") -Value $address -Encoding utf8
-    Write-Host "Extrator no ar em: $address" -ForegroundColor Green
-    Write-Host "(endereço salvo em logs\endereco.txt)"
+    Write-Log "Extrator no ar em: $address"
 }
 else {
-    Write-Host "Túnel não informou o endereço. Veja logs\tunel.log" -ForegroundColor Yellow
+    Write-Log "AVISO: sem endereço público. Veja logs\tunel.log"
 }
+
+if ($Pausar) { Wait-Tecla }

@@ -256,8 +256,11 @@ def root():
 
 @app.get("/health")
 def health():
+    # "busy" é usado pelos scripts do servidor para
+    # não reiniciar no meio de uma extração.
     return {
-        "status": "ok"
+        "status": "ok",
+        "busy": browser_lock.locked()
     }
 
 
