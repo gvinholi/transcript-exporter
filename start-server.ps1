@@ -3,25 +3,27 @@
 # Uso: powershell -ExecutionPolicy Bypass -File start-server.ps1
 #
 # Requisitos: frontend gerado (cd frontend; npm run build),
-# arquivo senha-acesso.txt com a senha da equipe e o
+# arquivo usuarios.txt (um "usuario:senha" por linha) e o
 # cloudflared instalado (winget install --id Cloudflare.cloudflared).
 
 $root = $PSScriptRoot
 $logs = Join-Path $root "logs"
 New-Item -ItemType Directory -Force $logs | Out-Null
 
-# Senha de acesso da equipe.
-$passwordFile = Join-Path $root "senha-acesso.txt"
+# Usuários autorizados (o backend lê o arquivo direto
+# e recarrega sozinho quando ele muda).
+$usersFile = Join-Path $root "usuarios.txt"
 
-if (-not (Test-Path $passwordFile)) {
-    Write-Host "Crie o arquivo senha-acesso.txt com a senha da equipe." -ForegroundColor Red
-    exit 1
+$validUsers = @()
+
+if (Test-Path $usersFile) {
+    $validUsers = Get-Content $usersFile -Encoding utf8 | Where-Object {
+        $_ -match "^\s*[^#:\s][^:]*:.{12,}$"
+    }
 }
 
-$password = (Get-Content $passwordFile -Raw).Trim()
-
-if ($password.Length -lt 12) {
-    Write-Host "Use uma senha com pelo menos 12 caracteres." -ForegroundColor Red
+if ($validUsers.Count -eq 0) {
+    Write-Host "Crie o arquivo usuarios.txt com uma linha usuario:senha por pessoa (senha com 12+ caracteres)." -ForegroundColor Red
     exit 1
 }
 
@@ -31,7 +33,8 @@ if (-not (Test-Path (Join-Path $root "frontend\out\index.html"))) {
 }
 
 # Backend (somente local: o acesso externo vem pelo túnel).
-$env:APP_PASSWORD = $password
+# REQUIRE_AUTH: sem usuarios.txt, o backend bloqueia tudo.
+$env:REQUIRE_AUTH = "1"
 
 Start-Process -FilePath (Join-Path $root ".venv\Scripts\python.exe") `
     -ArgumentList "-m", "uvicorn", "api:app", "--host", "127.0.0.1", "--port", "8000" `
@@ -39,8 +42,6 @@ Start-Process -FilePath (Join-Path $root ".venv\Scripts\python.exe") `
     -RedirectStandardOutput (Join-Path $logs "backend.log") `
     -RedirectStandardError (Join-Path $logs "backend-erros.log") `
     -WindowStyle Hidden
-
-Remove-Item Env:\APP_PASSWORD
 
 # Quick Tunnel: gera um endereço https://....trycloudflare.com
 # novo a cada inicialização.
