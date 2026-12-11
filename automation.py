@@ -222,7 +222,7 @@ def load_meeting(playwright, url):
         message="Iniciando navegador..."
     )
 
-    context = launch_browser(playwright, headless=True)
+    context = launch_browser(playwright, headless=False)
 
     try:
         page = (
