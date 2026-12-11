@@ -63,7 +63,9 @@ def sanitize_filename(name):
 
 
 def export_transcript(transcript, title="transcricao"):
-    output_dir = Path("transcricoes")
+    # Sempre na pasta do projeto (a mesma usada pelo
+    # download), independente de onde o processo iniciou.
+    output_dir = Path(__file__).resolve().parent / "transcricoes"
     output_dir.mkdir(exist_ok=True)
 
     safe_title = sanitize_filename(title)
