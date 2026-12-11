@@ -10,3 +10,4 @@ node_modules/
 .next/
 logs/
 senha-acesso.txt
+usuarios.txt
