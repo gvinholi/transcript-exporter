@@ -182,10 +182,39 @@ def locate_transcript(page, captured=None):
     )
 
     deadline = time.monotonic() + 60
+    denied_at = None
 
     while time.monotonic() < deadline:
-        if captured is not None and "data" in captured:
-            return None
+        # O tl;dv só redireciona para o login alguns
+        # segundos depois de abrir a reunião: conferir
+        # a sessão o tempo todo, não só no início.
+        check_session(page)
+
+        if captured is not None:
+            if "data" in captured:
+                return None
+
+            if captured.get("unauthorized"):
+                raise SessionExpiredError()
+
+            status = (
+                captured.get("meeting_status")
+                or captured.get("transcript_status")
+            )
+
+            if status in (403, 404, 500):
+                # Dar um instante para um eventual 401
+                # (sessão expirada) chegar primeiro.
+                denied_at = denied_at or time.monotonic()
+
+                if time.monotonic() - denied_at > 1.5:
+                    if status == 403:
+                        raise MeetingAccessDeniedError()
+
+                    if captured.get("meeting_status") == 404:
+                        raise MeetingNotFoundError()
+
+                    raise TranscriptUnavailableError()
 
         try:
             if container.is_visible():
@@ -265,15 +294,33 @@ def watch_transcript_api(page, meeting_id):
             return
 
         try:
-            path = urlparse(response.url).path
+            parsed = urlparse(response.url)
+            path = parsed.path
 
+            # Sem login, a API do tl;dv responde 401
+            # (com login não aparece nenhum 401).
             if (
-                response.request.method != "GET"
-                or not path.endswith(
-                    f"/meetings/{meeting_id}/transcript"
-                )
-                or response.status != 200
+                response.status == 401
+                and (parsed.hostname or "").endswith("tldv.io")
             ):
+                captured["unauthorized"] = True
+                return
+
+            if response.request.method != "GET":
+                return
+
+            # Dados da reunião: 404 = não existe,
+            # 403 = sem permissão.
+            if path.rstrip("/").endswith(f"/meetings/{meeting_id}"):
+                if response.status in (403, 404):
+                    captured["meeting_status"] = response.status
+                return
+
+            if not path.endswith(f"/meetings/{meeting_id}/transcript"):
+                return
+
+            if response.status != 200:
+                captured["transcript_status"] = response.status
                 return
 
             payload = response.json()
@@ -298,7 +345,10 @@ def load_meeting(playwright, url):
         message="Iniciando navegador..."
     )
 
-    context = launch_browser(playwright, headless=False)
+    # Em segundo plano: se faltar login, a detecção
+    # acima percebe em poucos segundos e abre uma
+    # janela visível só para o login (wait_for_login).
+    context = launch_browser(playwright, headless=True)
 
     try:
         page = (
