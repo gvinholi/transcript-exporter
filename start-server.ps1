@@ -1,4 +1,5 @@
-# Liga o extrator (backend + site) e o Cloudflare Quick Tunnel.
+# Liga o extrator (backend + site) e o acesso externo
+# (Tailscale Funnel, se configurado; senão Cloudflare Quick Tunnel).
 #
 # Uso: powershell -ExecutionPolicy Bypass -File start-server.ps1
 #
@@ -43,29 +44,49 @@ Start-Process -FilePath (Join-Path $root ".venv\Scripts\python.exe") `
     -RedirectStandardError (Join-Path $logs "backend-erros.log") `
     -WindowStyle Hidden
 
-# Quick Tunnel: gera um endereço https://....trycloudflare.com
-# novo a cada inicialização.
-$tunnelLog = Join-Path $logs "tunel.log"
-Remove-Item $tunnelLog -ErrorAction SilentlyContinue
+# Endereço público.
+#
+# Se o Tailscale Funnel estiver ativo (endereço fixo
+# https://<servidor>.<rede>.ts.net), ele já publica a
+# porta 8000 sozinho, como serviço do Windows, e o
+# Quick Tunnel não é usado.
 
-Start-Process -FilePath "cloudflared" `
-    -ArgumentList "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8000" `
-    -RedirectStandardOutput (Join-Path $logs "tunel-saida.log") `
-    -RedirectStandardError $tunnelLog `
-    -WindowStyle Hidden
-
-# Aguardar o endereço público aparecer no log.
 $address = $null
 
-for ($i = 0; $i -lt 60 -and -not $address; $i++) {
-    Start-Sleep -Seconds 1
+$tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
 
-    if (Test-Path $tunnelLog) {
-        $match = Select-String -Path $tunnelLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" |
-            Select-Object -First 1
+if ($tailscale) {
+    $funnel = (& tailscale funnel status 2>$null) -join "`n"
 
-        if ($match) {
-            $address = $match.Matches[0].Value
+    if ($funnel -match "Funnel on" -and $funnel -match "(https://[a-z0-9.-]+\.ts\.net)") {
+        $address = $Matches[1]
+        Write-Host "Tailscale Funnel ativo (endereço fixo)." -ForegroundColor Green
+    }
+}
+
+if (-not $address) {
+    # Quick Tunnel: gera um endereço https://....trycloudflare.com
+    # novo a cada inicialização.
+    $tunnelLog = Join-Path $logs "tunel.log"
+    Remove-Item $tunnelLog -ErrorAction SilentlyContinue
+
+    Start-Process -FilePath "cloudflared" `
+        -ArgumentList "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8000" `
+        -RedirectStandardOutput (Join-Path $logs "tunel-saida.log") `
+        -RedirectStandardError $tunnelLog `
+        -WindowStyle Hidden
+
+    # Aguardar o endereço público aparecer no log.
+    for ($i = 0; $i -lt 60 -and -not $address; $i++) {
+        Start-Sleep -Seconds 1
+
+        if (Test-Path $tunnelLog) {
+            $match = Select-String -Path $tunnelLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" |
+                Select-Object -First 1
+
+            if ($match) {
+                $address = $match.Matches[0].Value
+            }
         }
     }
 }
