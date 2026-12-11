@@ -17,7 +17,7 @@ Limitações do Quick Tunnel:
   repasse-o à equipe quando mudar.
 - A Cloudflare não oferece garantia de disponibilidade para ele.
 
-Para endereço fixo, veja "Futuro: endereço fixo" no fim deste guia.
+Para endereço fixo, veja "Endereço fixo com domínio eu.org" mais abaixo.
 
 ## Pré-requisitos no servidor
 
@@ -71,41 +71,36 @@ Faça o login no tl;dv e **feche a janela do Chrome**. Quando a sessão expirar,
 a própria extração abre o Chrome **na tela do servidor** pedindo login, e alguém
 precisa entrar no servidor por acesso remoto para concluir.
 
-## 4. Ligar o extrator
+## 4. Ligar o extrator e instalar os atalhos
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File C:\transcript\start-server.ps1
+powershell -ExecutionPolicy Bypass -File C:\transcript\instalar-atalhos.ps1
 ```
 
-O script mostra o endereço público e o salva em `logs\endereco.txt`. Os logs
-ficam na pasta `logs`.
+O primeiro liga o extrator e mostra o endereço público. O segundo, rodado
+**uma vez** pelo usuário que fez o login no tl;dv, instala:
 
-**Iniciar junto com o Windows:** no Agendador de Tarefas, crie uma tarefa que
-execute o comando acima com o gatilho **"Ao fazer logon"** do usuário que fez o
-login no tl;dv.
+| Na área de trabalho | O que faz |
+|---|---|
+| **Atualizar extrator** | Baixa a versão nova do GitHub e reinicia só o backend (o endereço **não** muda). Espera terminar uma extração em andamento. |
+| **Reiniciar extrator** | Desliga e liga tudo (backend e túnel). Com Quick Tunnel, o endereço muda. |
+| **Ver endereço do extrator** | Mostra o endereço atual, copia para a área de transferência e diz se está no ar. |
+
+Além disso:
+- **Início automático** ao entrar no Windows.
+- **Atualização automática a cada 30 minutos**: se houver versão nova na
+  `main`, aplica sozinha (sem interromper extrações); se o backend tiver caído,
+  liga de novo. Histórico em `logs\atualizacao.log`.
 
 > Não rode como serviço do Windows: serviços não têm tela, e a janela de login
 > do tl;dv não apareceria. Mantenha esse usuário logado no servidor (no acesso
 > remoto, **desconecte** em vez de sair).
 
-## Parar / reiniciar
+> Atenção: com a atualização automática, tudo que entrar na `main` do GitHub
+> passa a rodar no servidor em até 30 minutos. Só aceite PRs revisados.
 
-Encerre os processos `python.exe` (uvicorn) e `cloudflared.exe` iniciados pelo
-script (Gerenciador de Tarefas) e rode `start-server.ps1` de novo. **O endereço
-público muda.**
-
-## Atualizar a aplicação
-
-```powershell
-cd C:\transcript
-git pull
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-cd frontend; npm ci; npm run build; cd ..
-```
-
-Depois reinicie o extrator.
-
-## Endereço fixo com Tailscale Funnel (recomendado, gratuito)
+## Alternativa: endereço fixo com Tailscale Funnel (gratuito)
 
 Publica o extrator em um endereço **fixo** (`https://extrator.<rede>.ts.net`),
 sem domínio, como serviço do Windows. Com ele ativo, o `start-server.ps1`
@@ -129,19 +124,30 @@ detecta o Funnel e **não** sobe mais o Quick Tunnel.
    abra o link logado na conta do dono, aprove e rode o comando de novo.
 5. Conferir: `tailscale funnel status` mostra o endereço `https://...ts.net`
    com **Funnel on**.
-6. Encerrar o `cloudflared.exe` (Gerenciador de Tarefas) e rodar o
-   `start-server.ps1` de novo: ele grava o endereço fixo em `logs\endereco.txt`.
+6. Usar o atalho **Reiniciar extrator**: ele detecta o Funnel, não sobe mais o
+   Quick Tunnel e grava o endereço fixo em `logs\endereco.txt`.
 
 Para desligar o Funnel: `tailscale funnel reset` (o script volta a usar
 o Quick Tunnel no próximo início).
 
-## Alternativa: endereço fixo com domínio (eu.org + túnel nomeado)
+## Endereço fixo com domínio eu.org (gratuito)
 
-1. Obter um domínio gratuito aceito pela Cloudflare (ex.: `eu.org`; a aprovação
-   pode levar semanas) e adicioná-lo a uma conta Cloudflare gratuita.
-2. Zero Trust → Networks → Tunnels → criar um túnel nomeado apontando o
-   hostname para `http://localhost:8000` e instalar o serviço `cloudflared`
-   com o comando que o painel mostra.
-3. Opcional: Zero Trust → Access → aplicação Self-hosted com política por
-   e-mail, para login por código enviado ao e-mail.
-4. Em `start-server.ps1`, remover o trecho do Quick Tunnel.
+Endereço permanente (ex.: `https://extrator.suaempresa.eu.org`) por um túnel
+nomeado da Cloudflare, que roda como **serviço do Windows** e liga sozinho.
+
+1. **Cloudflare** (conta do dono): *Add a domain* → `suaempresa.eu.org` →
+   plano **Free** → anotar os **2 nameservers** informados.
+2. **eu.org**: criar conta em https://nic.eu.org, pedir o domínio
+   (*New domain*) informando os 2 nameservers da Cloudflare e aguardar a
+   aprovação por e-mail (dias a semanas). Depois, a Cloudflare marca o
+   domínio como **Active**.
+3. **Túnel** (Cloudflare → Zero Trust → Networks → Tunnels → *Create a tunnel*
+   → Cloudflared, nome `extrator`): rodar no servidor, em PowerShell **como
+   administrador**, o comando `cloudflared.exe service install <token>`
+   mostrado no painel. Em *Public Hostname*: subdomínio `extrator`, domínio
+   `suaempresa.eu.org`, serviço **HTTP** → `localhost:8000`.
+4. **No servidor**: criar `C:\transcript\endereco-fixo.txt` contendo só o
+   endereço (ex.: `https://extrator.suaempresa.eu.org`) e usar o atalho
+   **Reiniciar extrator**. A partir daí o script não sobe mais o Quick Tunnel.
+
+Para voltar ao Quick Tunnel, apague o `endereco-fixo.txt` e reinicie.
