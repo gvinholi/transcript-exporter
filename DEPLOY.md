@@ -105,7 +105,37 @@ cd frontend; npm ci; npm run build; cd ..
 
 Depois reinicie o extrator.
 
-## Futuro: endereço fixo (ainda gratuito)
+## Endereço fixo com Tailscale Funnel (recomendado, gratuito)
+
+Publica o extrator em um endereço **fixo** (`https://extrator.<rede>.ts.net`),
+sem domínio, como serviço do Windows. Com ele ativo, o `start-server.ps1`
+detecta o Funnel e **não** sobe mais o Quick Tunnel.
+
+**Na conta Tailscale (dono do projeto):**
+1. Criar conta gratuita em https://tailscale.com (plano Personal).
+
+**No servidor, uma única vez:**
+1. Instalar: `winget install --id tailscale.tailscale -e`
+2. Abrir o Tailscale (ícone perto do relógio) → **Log in** com a conta do dono.
+   No menu do ícone, ativar **Run unattended** (mantém conectado mesmo sem
+   usuário logado).
+3. No painel https://login.tailscale.com/admin/machines, renomear a máquina
+   para `extrator` (define o início do endereço).
+4. Em um PowerShell:
+   ```powershell
+   tailscale funnel --bg 8000
+   ```
+   Na primeira vez ele mostra um link para **habilitar HTTPS/Funnel** na conta:
+   abra o link logado na conta do dono, aprove e rode o comando de novo.
+5. Conferir: `tailscale funnel status` mostra o endereço `https://...ts.net`
+   com **Funnel on**.
+6. Encerrar o `cloudflared.exe` (Gerenciador de Tarefas) e rodar o
+   `start-server.ps1` de novo: ele grava o endereço fixo em `logs\endereco.txt`.
+
+Para desligar o Funnel: `tailscale funnel reset` (o script volta a usar
+o Quick Tunnel no próximo início).
+
+## Alternativa: endereço fixo com domínio (eu.org + túnel nomeado)
 
 1. Obter um domínio gratuito aceito pela Cloudflare (ex.: `eu.org`; a aprovação
    pode levar semanas) e adicioná-lo a uma conta Cloudflare gratuita.

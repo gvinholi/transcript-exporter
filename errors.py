@@ -107,3 +107,14 @@ class LoginCancelledError(ExtractionError):
         "da conclusão. Tente novamente e "
         "finalize o login no tl;dv."
     )
+
+
+class TranscriptCroppedError(ExtractionError):
+    status_code = 422
+    message = (
+        "O tl;dv liberou só parte desta transcrição "
+        "(geralmente porque a reunião ainda não foi "
+        "compartilhada com a conta corporativa). Abra "
+        "a reunião no tl;dv, aceite o aviso de "
+        "compartilhamento e tente novamente."
+    )
