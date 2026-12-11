@@ -4,7 +4,7 @@ import time
 
 from pathlib import Path
 from threading import Lock
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qsl, urlencode
 
 from playwright.sync_api import (
     sync_playwright,
@@ -13,7 +13,7 @@ from playwright.sync_api import (
 )
 
 from collector import collect_transcript
-from extractor import export_transcript
+from extractor import export_transcript, clean_text, format_timestamp
 from progress import reset_progress, update_progress
 
 from errors import (
@@ -29,7 +29,8 @@ from errors import (
     ConnectionFailedError,
     ExtractionTimeoutError,
     LoginTimeoutError,
-    LoginCancelledError
+    LoginCancelledError,
+    TranscriptCroppedError
 )
 
 
@@ -45,6 +46,11 @@ LOGIN_TIMEOUT = 300
 # Segundos seguidos fora da tela de login
 # para considerar o login concluído.
 LOGIN_STABLE_CHECKS = 5
+
+# Tempo máximo (segundos) aguardando a página
+# baixar a transcrição completa da API do tl;dv
+# antes de recorrer à coleta por rolagem.
+API_TRANSCRIPT_TIMEOUT = 20
 
 browser_lock = Lock()
 
@@ -152,30 +158,50 @@ def check_response(response):
         raise ConnectionFailedError()
 
 
-# Localizar o container da transcrição.
+# Garantir que o painel da transcrição abra
+# (sem "transcript=true" o tl;dv mostra só o vídeo).
 
-def locate_transcript(page):
+def with_transcript_panel(url):
+    parsed = urlparse(url)
+
+    query = dict(parse_qsl(parsed.query))
+    query["transcript"] = "true"
+
+    return parsed._replace(query=urlencode(query)).geturl()
+
+
+# Aguardar a transcrição: basta a resposta da API
+# (captured) ou o container visível na página.
+# Retorna o container, ou None se só a API chegou.
+
+def locate_transcript(page, captured=None):
     check_session(page)
 
     container = page.locator(
         "#transcript-container"
     )
 
-    try:
-        container.wait_for(
-            state="visible",
-            timeout=60000
-        )
+    deadline = time.monotonic() + 60
 
-    except PlaywrightTimeoutError:
-        # Verificar novamente, pois o site pode
-        # ter redirecionado durante o carregamento.
+    while time.monotonic() < deadline:
+        if captured is not None and "data" in captured:
+            return None
 
-        check_session(page)
+        try:
+            if container.is_visible():
+                return container
 
-        raise TranscriptUnavailableError() from None
+        except PlaywrightError:
+            pass
 
-    return container
+        page.wait_for_timeout(250)
+
+    # Verificar novamente, pois o site pode
+    # ter redirecionado durante o carregamento.
+
+    check_session(page)
+
+    raise TranscriptUnavailableError()
 
 
 # Abrir o navegador com o perfil corporativo.
@@ -217,6 +243,56 @@ def close_browser(context):
 # localizar a transcrição. Em caso de erro,
 # o navegador é fechado antes de propagar.
 
+def meeting_id_from_url(url):
+    return (
+        urlparse(url).path
+        .removeprefix("/app/meetings/")
+        .strip("/")
+        .split("/")[0]
+    )
+
+
+# A própria página do tl;dv baixa a transcrição
+# completa em uma única requisição
+# (GET .../v1/meetings/<id>/transcript). Capturar
+# essa resposta evita rolar a tela fala por fala.
+
+def watch_transcript_api(page, meeting_id):
+    captured = {}
+
+    def on_response(response):
+        if "data" in captured:
+            return
+
+        try:
+            path = urlparse(response.url).path
+
+            if (
+                response.request.method != "GET"
+                or not path.endswith(
+                    f"/meetings/{meeting_id}/transcript"
+                )
+                or response.status != 200
+            ):
+                return
+
+            payload = response.json()
+
+            if isinstance(payload, dict) and "data" in payload:
+                captured["data"] = payload
+
+        except Exception:
+            logger.warning(
+                "Não foi possível ler a resposta "
+                "da transcrição do tl;dv.",
+                exc_info=True
+            )
+
+    page.on("response", on_response)
+
+    return captured
+
+
 def load_meeting(playwright, url):
     update_progress(
         message="Iniciando navegador..."
@@ -231,13 +307,18 @@ def load_meeting(playwright, url):
             else context.new_page()
         )
 
+        captured = watch_transcript_api(
+            page,
+            meeting_id_from_url(url)
+        )
+
         update_progress(
             message="Carregando reunião..."
         )
 
         try:
             response = page.goto(
-                url,
+                with_transcript_panel(url),
                 wait_until="domcontentloaded",
                 timeout=60000
             )
@@ -259,13 +340,114 @@ def load_meeting(playwright, url):
             message="Localizando transcrição..."
         )
 
-        container = locate_transcript(page)
+        container = locate_transcript(page, captured)
 
     except BaseException:
         close_browser(context)
         raise
 
-    return context, page, container
+    return context, page, container, captured
+
+
+# Converter a resposta da API em blocos no mesmo
+# formato do coletor da página. Retorna None se o
+# formato não for o esperado (o chamador recorre
+# então à coleta por rolagem).
+
+def parse_api_transcript(payload):
+    segments = payload.get("data")
+
+    if not isinstance(segments, list) or not segments:
+        return None
+
+    transcript = []
+
+    try:
+        for index, words in enumerate(segments):
+            if not isinstance(words, list) or not words:
+                continue
+
+            first = words[0]
+            start = first.get("startTime") or {}
+
+            milliseconds = (
+                int(start.get("seconds", 0)) * 1000
+                + int(start.get("nanos", 0)) // 1_000_000
+            )
+
+            text = clean_text(
+                " ".join(
+                    str(word.get("word", ""))
+                    for word in words
+                )
+            )
+
+            if not text:
+                continue
+
+            transcript.append({
+                "index": index,
+                "timestamp_ms": milliseconds,
+                "timestamp": format_timestamp(milliseconds),
+                "speaker": (
+                    first.get("speaker")
+                    or "Não identificado"
+                ),
+                "text": text
+            })
+
+    except (AttributeError, TypeError, ValueError):
+        logger.warning(
+            "Formato inesperado na transcrição "
+            "da API do tl;dv.",
+            exc_info=True
+        )
+        return None
+
+    return transcript
+
+
+def wait_for_api_transcript(page, captured):
+    deadline = time.monotonic() + API_TRANSCRIPT_TIMEOUT
+
+    while "data" not in captured and time.monotonic() < deadline:
+        page.wait_for_timeout(250)
+
+    return captured.get("data")
+
+
+# Coleta antiga: rolar o container da página e
+# ler as falas exibidas. Usada só como reserva.
+
+def collect_from_page(page, container):
+    def visible_indexes():
+        return set(
+            container.locator(
+                "p[data-index]"
+            ).evaluate_all(
+                "(elements) => elements.map("
+                "e => Number(e.dataset.index))"
+            )
+        )
+
+    expected_indexes = visible_indexes()
+
+    update_progress(
+        status="running",
+        message="Iniciando coleta das falas...",
+        total_blocks=len(expected_indexes),
+        collected_blocks=0
+    )
+
+    transcript = collect_transcript(page)
+
+    if not transcript:
+        check_session(page)
+        raise EmptyTranscriptError()
+
+    expected_indexes.update(visible_indexes())
+
+    return transcript, expected_indexes
 
 
 # Verificar se uma página já está logada
@@ -391,7 +573,7 @@ def run_extraction(url, title):
             # o login e tentar novamente.
 
             try:
-                context, page, container = load_meeting(
+                context, page, container, captured = load_meeting(
                     playwright,
                     url
                 )
@@ -403,53 +585,64 @@ def run_extraction(url, title):
                     message="Login concluído. Retomando extração..."
                 )
 
-                context, page, container = load_meeting(
+                context, page, container, captured = load_meeting(
                     playwright,
                     url
                 )
 
             try:
 
-                # Identificar os índices inicialmente
-                # disponíveis no container.
-
-                expected_indexes = set(
-                    container.locator(
-                        "p[data-index]"
-                    ).evaluate_all(
-                        "(elements) => elements.map("
-                        "e => Number(e.dataset.index))"
-                    )
-                )
+                # Ler a transcrição completa capturada
+                # da API; se não vier ou mudar de
+                # formato, coletar rolando a página.
 
                 update_progress(
-                    status="running",
-                    message="Iniciando coleta das falas...",
-                    total_blocks=len(expected_indexes),
-                    collected_blocks=0
+                    message="Lendo transcrição..."
                 )
 
-                # Executar o coletor existente.
+                payload = wait_for_api_transcript(
+                    page,
+                    captured
+                )
 
-                transcript = collect_transcript(page)
+                transcript = (
+                    parse_api_transcript(payload)
+                    if payload
+                    else None
+                )
 
-                if not transcript:
-                    check_session(page)
-                    raise EmptyTranscriptError()
+                if payload and payload.get("isTranscriptCropped"):
+                    raise TranscriptCroppedError()
+
+                if transcript:
+                    expected_indexes = set(
+                        range(len(payload["data"]))
+                    )
+
+                    logger.info(
+                        "Transcrição obtida pela API "
+                        "(%s falas).",
+                        len(expected_indexes)
+                    )
+
+                else:
+                    logger.warning(
+                        "Transcrição da API indisponível; "
+                        "usando a coleta por rolagem."
+                    )
+
+                    if container is None:
+                        container = locate_transcript(page)
+
+                    transcript, expected_indexes = collect_from_page(
+                        page,
+                        container
+                    )
 
                 # Validar integridade.
 
                 update_progress(
                     message="Validando integridade..."
-                )
-
-                expected_indexes.update(
-                    container.locator(
-                        "p[data-index]"
-                    ).evaluate_all(
-                        "(elements) => elements.map("
-                        "e => Number(e.dataset.index))"
-                    )
                 )
 
                 collected_indexes = {
