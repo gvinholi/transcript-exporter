@@ -1,5 +1,5 @@
 ﻿# Funções compartilhadas pelos scripts do servidor
-# (start-server, atualizar, ver-endereco, instalar-atalhos).
+# (start-server, atualizar, painel, instalar-servidor).
 # Não execute direto: é carregado pelos outros scripts.
 
 $root = $PSScriptRoot
@@ -25,8 +25,10 @@ function Write-Log {
 # Resposta do /health (com "busy" = extração em andamento),
 # ou $null se o backend não estiver respondendo.
 function Get-Health {
+    param([int]$Timeout = 5)
+
     try {
-        Invoke-RestMethod "http://127.0.0.1:$porta/health" -TimeoutSec 5
+        Invoke-RestMethod "http://127.0.0.1:$porta/health" -TimeoutSec $Timeout
     }
     catch {
         $null

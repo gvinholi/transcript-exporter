@@ -71,27 +71,25 @@ Faça o login no tl;dv e **feche a janela do Chrome**. Quando a sessão expirar,
 a própria extração abre o Chrome **na tela do servidor** pedindo login, e alguém
 precisa entrar no servidor por acesso remoto para concluir.
 
-## 4. Ligar o extrator e instalar os atalhos
+## 4. Ligar o extrator e instalar o painel
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File C:\transcript\start-server.ps1
-powershell -ExecutionPolicy Bypass -File C:\transcript\instalar-atalhos.ps1
+powershell -ExecutionPolicy Bypass -File C:\transcript\instalar-servidor.ps1
 ```
 
-O primeiro liga o extrator e mostra o endereço público. O segundo, rodado
-**uma vez** pelo usuário que fez o login no tl;dv, instala:
+O primeiro liga o extrator. O segundo, rodado **uma vez** pelo usuário que fez
+o login no tl;dv, instala (sem atalhos na área de trabalho e sem janelas):
 
-| Na área de trabalho | O que faz |
-|---|---|
-| **Atualizar extrator** | Baixa a versão nova do GitHub e reinicia só o backend (o endereço **não** muda). Espera terminar uma extração em andamento. |
-| **Reiniciar extrator** | Desliga e liga tudo (backend e túnel). Sem o porteiro, o endereço do Quick Tunnel muda. |
-| **Ver endereço do extrator** | Mostra o endereço atual, copia para a área de transferência e diz se está no ar. |
-
-Além disso:
-- **Início automático** ao entrar no Windows.
+- **Painel na bandeja do Windows** (setinha perto do relógio). O ícone é uma
+  bolinha: 🟢 no ar, 🔵 extração em andamento, 🟠 atualizando/reiniciando,
+  🔴 fora do ar. Clique para abrir a janela com o endereço (copiar/abrir),
+  a versão instalada, os últimos eventos e os botões **Atualizar**,
+  **Reiniciar** e **Ver logs**. Botão direito: menu rápido.
+- **Início automático** do extrator e do painel ao entrar no Windows.
 - **Atualização automática a cada 30 minutos**: se houver versão nova na
-  `main`, aplica sozinha (sem interromper extrações); se o backend tiver caído,
-  liga de novo. Histórico em `logs\atualizacao.log`.
+  `main`, aplica sozinha (sem interromper extrações); se o backend ou o túnel
+  tiverem caído, liga de novo. Histórico em `logs\atualizacao.log`.
 
 > Não rode como serviço do Windows: serviços não têm tela, e a janela de login
 > do tl;dv não apareceria. Mantenha esse usuário logado no servidor (no acesso
@@ -133,12 +131,12 @@ com um e-mail criado só para o extrator.
    configurar o servidor.
 
 **No servidor (uma vez):** criar `C:\transcript\porteiro.txt` com duas linhas —
-o endereço do Worker e a chave — e usar o atalho **Reiniciar extrator**:
+o endereço do Worker e a chave — e clicar em **Reiniciar** no painel:
 ```
 https://extrator.suaconta.workers.dev
 a-chave-gerada-no-passo-5
 ```
-O atalho **Ver endereço do extrator** passa a mostrar o link fixo. Para voltar
+O painel passa a mostrar o link fixo. Para voltar
 ao endereço que muda, apague o `porteiro.txt` e reinicie.
 
 ## Alternativa: endereço fixo com Tailscale Funnel (gratuito)
@@ -165,7 +163,7 @@ detecta o Funnel e **não** sobe mais o Quick Tunnel.
    abra o link logado na conta do dono, aprove e rode o comando de novo.
 5. Conferir: `tailscale funnel status` mostra o endereço `https://...ts.net`
    com **Funnel on**.
-6. Usar o atalho **Reiniciar extrator**: ele detecta o Funnel, não sobe mais o
+6. Clicar em **Reiniciar** no painel: ele detecta o Funnel, não sobe mais o
    Quick Tunnel e grava o endereço fixo em `logs\endereco.txt`.
 
 Para desligar o Funnel: `tailscale funnel reset` (o script volta a usar
@@ -188,7 +186,7 @@ nomeado da Cloudflare, que roda como **serviço do Windows** e liga sozinho.
    mostrado no painel. Em *Public Hostname*: subdomínio `extrator`, domínio
    `suaempresa.eu.org`, serviço **HTTP** → `localhost:8000`.
 4. **No servidor**: criar `C:\transcript\endereco-fixo.txt` contendo só o
-   endereço (ex.: `https://extrator.suaempresa.eu.org`) e usar o atalho
-   **Reiniciar extrator**. A partir daí o script não sobe mais o Quick Tunnel.
+   endereço (ex.: `https://extrator.suaempresa.eu.org`) e clicar em
+   **Reiniciar** no painel. A partir daí o script não sobe mais o Quick Tunnel.
 
 Para voltar ao Quick Tunnel, apague o `endereco-fixo.txt` e reinicie.
